@@ -156,7 +156,7 @@ func (s *Service) process(ctx context.Context, job domain.Job) {
 			return
 		}
 
-		metrics.IncDownloadFailed()
+		metrics.ObserveDownload(started, err)
 		log.Error().Err(err).Int64("user_id", job.UserID).Str("query", job.Query).Msg("job failed")
 
 		// A job that failed by running out of time has an expired context, so
@@ -168,7 +168,7 @@ func (s *Service) process(ctx context.Context, job domain.Job) {
 		return
 	}
 
-	metrics.IncDownload()
+	metrics.ObserveDownload(started, nil)
 	log.Info().
 		Int64("user_id", job.UserID).
 		Str("query", job.Query).

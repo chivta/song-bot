@@ -2,12 +2,14 @@ package bot
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
 	tele "gopkg.in/telebot.v4"
 
 	"github.com/arvlas/song-bot/internal/domain"
+	"github.com/arvlas/song-bot/internal/metrics"
 )
 
 const (
@@ -56,6 +58,8 @@ func New(token string, allowedUsers []int64) (*Bot, error) {
 // Run registers the handlers and serves updates until ctx is cancelled.
 func (b *Bot) Run(ctx context.Context, jobs submitter) error {
 	b.jobs = jobs
+
+	b.bot.Use(observe)
 
 	b.bot.Handle("/start", b.handleStart)
 	b.bot.Handle("/help", b.handleStart)
@@ -153,4 +157,24 @@ func allowList(ids []int64) map[int64]bool {
 	}
 
 	return allowed
+}
+
+// observe records every handled update, labelled by its kind. The kind is a
+// fixed set of names so the label stays low-cardinality.
+func observe(next tele.HandlerFunc) tele.HandlerFunc {
+	return func(c tele.Context) error {
+		start := time.Now()
+		err := next(c)
+		metrics.ObserveUpdate(updateKind(c), start, err)
+
+		return err
+	}
+}
+
+func updateKind(c tele.Context) string {
+	if strings.HasPrefix(c.Text(), "/") {
+		return "command"
+	}
+
+	return "text"
 }

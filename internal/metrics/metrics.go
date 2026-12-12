@@ -1,56 +1,85 @@
 package metrics
 
 import (
-	"fmt"
 	"net/http"
-	"sync/atomic"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Counters are process-wide, following the same "initialise once, call via
-// package functions" rule as the logger.
+const (
+	OutcomeOK    = "ok"
+	OutcomeError = "error"
+)
+
+// downloadBuckets span a cached-size fetch up to the longest download the
+// pipeline allows, which the default buckets cap far too early for.
+var downloadBuckets = []float64{2, 5, 10, 20, 30, 60, 120, 300, 600}
+
+// Collectors are process-wide on the default registry, following the same
+// "initialise once, call via package functions" rule as the logger.
 var (
-	requestsTotal    atomic.Int64
-	requestsRejected atomic.Int64
-	downloadsTotal   atomic.Int64
-	downloadsFailed  atomic.Int64
-	cacheHits        atomic.Int64
-	queueDepth       atomic.Int64
-	errorsTotal      atomic.Int64
+	requestsTotal    = promauto.NewCounter(prometheus.CounterOpts{Name: "songbot_requests_total"})
+	requestsRejected = promauto.NewCounter(prometheus.CounterOpts{Name: "songbot_requests_rejected_total"})
+	cacheHits        = promauto.NewCounter(prometheus.CounterOpts{Name: "songbot_cache_hits_total"})
+	queueDepth       = promauto.NewGauge(prometheus.GaugeOpts{Name: "songbot_queue_depth"})
+	errorsTotal      = promauto.NewCounter(prometheus.CounterOpts{Name: "songbot_errors_total"})
+
+	downloadsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "songbot_downloads_total",
+	}, []string{"outcome"})
+	downloadDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "songbot_download_duration_seconds",
+		Buckets: downloadBuckets,
+	})
+
+	updatesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "bot_updates_total",
+	}, []string{"handler", "outcome"})
+	updateDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "bot_update_duration_seconds",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"handler"})
 )
 
 // IncRequest records a song request accepted from a user.
-func IncRequest() { requestsTotal.Add(1) }
+func IncRequest() { requestsTotal.Inc() }
 
 // IncRejected records a request turned away by rate limiting or a full queue.
-func IncRejected() { requestsRejected.Add(1) }
-
-// IncDownload records a track downloaded and delivered.
-func IncDownload() { downloadsTotal.Add(1) }
-
-// IncDownloadFailed records a job that ended without a delivery.
-func IncDownloadFailed() { downloadsFailed.Add(1) }
+func IncRejected() { requestsRejected.Inc() }
 
 // IncCacheHit records a track re-sent from a stored Telegram file ID, which
 // skips the download entirely.
-func IncCacheHit() { cacheHits.Add(1) }
+func IncCacheHit() { cacheHits.Inc() }
 
 // SetQueueDepth publishes how many jobs are waiting for a worker.
-func SetQueueDepth(n int) { queueDepth.Store(int64(n)) }
+func SetQueueDepth(n int) { queueDepth.Set(float64(n)) }
 
-// IncErrors records an error-level event.
-func IncErrors() { errorsTotal.Add(1) }
+// IncErrors records an error-level event. Called by the logging hook, not
+// directly.
+func IncErrors() { errorsTotal.Inc() }
 
-// Handler renders the counters in Prometheus text exposition format.
-func Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("content-type", "text/plain; version=0.0.4")
+// ObserveDownload records one finished job, from identification to delivery.
+func ObserveDownload(start time.Time, err error) {
+	downloadsTotal.WithLabelValues(outcome(err)).Inc()
+	downloadDuration.Observe(time.Since(start).Seconds())
+}
 
-		fmt.Fprintf(w, "# TYPE songbot_requests_total counter\nsongbot_requests_total %d\n", requestsTotal.Load())
-		fmt.Fprintf(w, "# TYPE songbot_requests_rejected_total counter\nsongbot_requests_rejected_total %d\n", requestsRejected.Load())
-		fmt.Fprintf(w, "# TYPE songbot_downloads_total counter\nsongbot_downloads_total %d\n", downloadsTotal.Load())
-		fmt.Fprintf(w, "# TYPE songbot_downloads_failed_total counter\nsongbot_downloads_failed_total %d\n", downloadsFailed.Load())
-		fmt.Fprintf(w, "# TYPE songbot_cache_hits_total counter\nsongbot_cache_hits_total %d\n", cacheHits.Load())
-		fmt.Fprintf(w, "# TYPE songbot_queue_depth gauge\nsongbot_queue_depth %d\n", queueDepth.Load())
-		fmt.Fprintf(w, "# TYPE songbot_errors_total counter\nsongbot_errors_total %d\n", errorsTotal.Load())
-	})
+// ObserveUpdate records one handled Telegram update.
+func ObserveUpdate(handler string, start time.Time, err error) {
+	updatesTotal.WithLabelValues(handler, outcome(err)).Inc()
+	updateDuration.WithLabelValues(handler).Observe(time.Since(start).Seconds())
+}
+
+// Handler renders every registered collector in Prometheus text format.
+func Handler() http.Handler { return promhttp.Handler() }
+
+func outcome(err error) string {
+	if err != nil {
+		return OutcomeError
+	}
+
+	return OutcomeOK
 }
