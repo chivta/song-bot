@@ -1,0 +1,15 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: songbot
+  namespace: songbot
+  labels:
+    app: songbot
+spec:
+  selector:
+    matchLabels:
+      app: songbot
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s

@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: songbot
+  namespace: songbot
+  labels:
+    app: songbot
+spec:
+  groups:
+    - name: songbot
+      rules:
+        - alert: SongbotHandlerErrorsHigh
+          expr: |
+            sum(rate(bot_updates_total{namespace="songbot", outcome="error"}[15m]))
+              / sum(rate(bot_updates_total{namespace="songbot"}[15m])) > 0.2
+            and sum(increase(bot_updates_total{namespace="songbot"}[15m])) >= 5
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "songbot: багато помилок в обробниках"
+            description: "Понад 20% апдейтів songbot завершуються помилкою за останні 15 хвилин."
+        - alert: SongbotDownloadFailuresHigh
+          expr: |
+            sum(rate(songbot_downloads_total{namespace="songbot", outcome="error"}[1h]))
+              / sum(rate(songbot_downloads_total{namespace="songbot"}[1h])) > 0.3
+            and sum(increase(songbot_downloads_total{namespace="songbot"}[1h])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "songbot: багато невдалих завантажень"
+            description: "Понад 30% завантажень songbot завершуються помилкою за останню годину. Імовірно yt-dlp зламався після змін на YouTube."
